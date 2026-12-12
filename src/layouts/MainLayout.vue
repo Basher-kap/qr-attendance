@@ -127,6 +127,13 @@
         You are offline. Changes cannot be saved to your account until you reconnect, so do not rely
         on anything you record now. Keep this page open and check again when you are back online.
       </q-banner>
+      <q-banner v-if="store.offlineCopy" dense class="bg-orange-2 text-grey-9">
+        Your account cannot be reached, so this is the copy saved on this device. What you record is
+        kept on the device and sent to your account when you are back online.
+        <template #action>
+          <q-btn flat no-caps label="Try again" @click="store.reloadCloud" />
+        </template>
+      </q-banner>
       <q-banner v-if="store.syncError" dense class="bg-red-1 text-negative">
         Could not save to your account: {{ store.syncError }}
         <template #action>
@@ -578,6 +585,7 @@ async function onAccountClick() {
 const online = ref(true);
 const setOnline = () => {
   online.value = navigator.onLine;
+  if (online.value && store.offlineCopy) void store.reloadCloud(); // send what was recorded offline
 };
 function warnBeforeLeaving(e: BeforeUnloadEvent) {
   if (store.mode === 'cloud' && (store.pendingSync > 0 || store.syncError)) e.preventDefault();

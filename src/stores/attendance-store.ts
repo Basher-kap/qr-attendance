@@ -95,6 +95,16 @@ const message = (e: unknown) => (e instanceof Error ? e.message : 'Something wen
 // ---- Guest data: saved in this browser (localStorage) ----
 const STORAGE_KEY = 'qr-attendance:guest:v2';
 const OLD_STORAGE_KEY = 'qr-attendance:guest:v1'; // numeric ids, converted once below
+// Signing out copies the account's data to the device (see mirrorToDevice). MIRROR_KEY holds the
+// fingerprint of the last copy, to tell whether the device data was changed by hand since then.
+const MIRROR_KEY = 'qr-attendance:mirror:v2';
+// The device data that a copy replaced, kept once in case it held scans never sent to an account.
+const BACKUP_KEY = 'qr-attendance:guest:backup:v2';
+// Which account the last copy came from, so the copy is only used for that account.
+const MIRROR_UID_KEY = 'qr-attendance:mirror-uid:v2';
+// Set while the app works from the device copy because the account could not be reached. It holds
+// the account id, and tells the next successful load to send what was recorded in the meantime.
+const OFFLINE_KEY = 'qr-attendance:offline:v2';
 
 function parseSaved(raw: string): SavedData {
   const data = JSON.parse(raw) as Partial<SavedData>;
@@ -194,6 +204,8 @@ export const useAttendanceStore = defineStore('attendance', () => {
   const syncReport = ref<SyncReport | null>(null);
   const syncReportOpen = ref(false);
   const lastVerifiedAt = ref(''); // when the account was last confirmed to hold everything
+  // Signed in, but the account could not be reached: the screen shows the copy saved on this device.
+  const offlineCopy = ref(false);
 
   // False while the sign-in is being checked or the account's data is loading.
   const ready = computed(() => auth.ready && !loading.value && !loadError.value);
@@ -272,9 +284,128 @@ export const useAttendanceStore = defineStore('attendance', () => {
     await reloadCloud();
   }
 
+  // True once the account's data was downloaded into the screen, so what is on the screen can be
+  // trusted as the account's data (not guest data, and not half loaded).
+  let cloudLoaded = false;
+  let mirrorUid = ''; // the account the screen's data belongs to
+
+  // Saves the account's data on this device: the same ids and the same QR values, with every class,
+  // student and attendance record as shown on the screen (so scans, new students and edits made
+  // while signed in are all kept). It runs shortly after every change while signed in, and once more
+  // on sign-out, when the screen then shows it as guest data.
+  // If the device held other guest data that did not come from an earlier copy, it is first kept
+  // aside under BACKUP_KEY, so nothing recorded as a guest is lost.
+  function mirrorToDevice() {
+    if (!cloudLoaded) return;
+    const data: SavedData = {
+      classes: classes.value,
+      students: students.value,
+      records: records.value,
+    };
+    try {
+      const existing = loadSaved();
+      if (!isEmptyData(existing) && fingerprint(existing) !== localStorage.getItem(MIRROR_KEY)) {
+        localStorage.setItem(BACKUP_KEY, JSON.stringify(existing));
+      }
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+      localStorage.setItem(MIRROR_KEY, fingerprint(data));
+      localStorage.setItem(MIRROR_UID_KEY, mirrorUid);
+      saveFailed.value = false;
+    } catch {
+      saveFailed.value = true; // the browser refused: the device keeps its earlier data
+    }
+  }
+
+  // While signed in, the copy follows every change. It waits when this device holds data that is
+  // still to be offered to the account, so that data is not replaced before the person decides.
+  let mirrorTimer: ReturnType<typeof setTimeout> | undefined;
+  const mirrorPaused = () => !!guestOffer.value || offerDeferred.value;
+  watch(
+    [classes, students, records],
+    () => {
+      if (mode.value !== 'cloud' || !cloudLoaded) return;
+      clearTimeout(mirrorTimer);
+      mirrorTimer = setTimeout(() => {
+        if (mode.value === 'cloud' && !mirrorPaused()) mirrorToDevice();
+      }, 400);
+    },
+    { deep: true },
+  );
+  if (typeof window !== 'undefined') {
+    // A tab that is closed or hidden right after a change must not miss the copy.
+    window.addEventListener('pagehide', () => {
+      if (mode.value === 'cloud' && !mirrorPaused()) mirrorToDevice();
+    });
+  }
+
+  // Data on the screen or on the device that the account may not have: changes that failed to send
+  // (before a reload), or what was recorded from the device copy while the account was out of
+  // reach. Returns null when there is none.
+  function takeUnsent(): SavedData | null {
+    if (mode.value === 'cloud' && cloudLoaded && syncError.value) {
+      return {
+        classes: [...classes.value],
+        students: [...students.value],
+        records: [...records.value],
+      };
+    }
+    try {
+      if (auth.userId && localStorage.getItem(OFFLINE_KEY) === auth.userId) {
+        localStorage.removeItem(OFFLINE_KEY);
+        return loadSaved();
+      }
+    } catch {
+      /* nothing to send */
+    }
+    return null;
+  }
+  // Adds what is missing in the account (new classes, students and records only) and sends it.
+  function sendUnsent(local: SavedData) {
+    const plan = planMerge(local, {
+      classes: classes.value,
+      students: students.value,
+      records: records.value,
+    });
+    if (!plan.classes.length && !plan.students.length && !plan.records.length) return;
+    classes.value = classes.value.concat(plan.classes);
+    students.value = students.value.concat(plan.students);
+    records.value = records.value.concat(plan.records);
+    sync(async () => {
+      await cloud.insertClasses(plan.classes);
+      await cloud.insertStudents(plan.students);
+      await cloud.insertRecords(plan.records);
+    });
+  }
+
+  // The account could not be reached: if this device holds a copy of THIS account's data, work from
+  // it (changes are saved on the device) until the account can be reached again.
+  function useDeviceCopy(e: unknown) {
+    const uid = auth.userId;
+    if (!uid) return false;
+    const unreachable = !navigator.onLine || /fetch|network|load failed/i.test(message(e));
+    if (!unreachable) return false;
+    try {
+      if (localStorage.getItem(MIRROR_UID_KEY) !== uid) return false;
+      if (localStorage.getItem(STORAGE_KEY) === null) return false;
+      localStorage.setItem(OFFLINE_KEY, uid);
+    } catch {
+      return false;
+    }
+    const device = loadSaved();
+    mode.value = 'guest';
+    classes.value = device.classes;
+    students.value = device.students;
+    records.value = device.records;
+    offlineCopy.value = true;
+    return true;
+  }
+
   let loadToken = 0;
   async function enterCloud() {
     const token = ++loadToken;
+    const unsent = takeUnsent();
+    cloudLoaded = false;
+    offlineCopy.value = false;
     mode.value = 'cloud';
     loading.value = true;
     loadError.value = '';
@@ -288,16 +419,23 @@ export const useAttendanceStore = defineStore('attendance', () => {
       classes.value = data.classes;
       students.value = data.students;
       records.value = data.records;
+      cloudLoaded = true;
+      mirrorUid = auth.userId ?? '';
+      if (unsent) sendUnsent(unsent);
       offerDeviceData(forceOffer);
       forceOffer = false;
     } catch (e) {
-      if (token === loadToken) loadError.value = message(e);
+      if (token === loadToken && !useDeviceCopy(e)) loadError.value = message(e);
     } finally {
       if (token === loadToken) loading.value = false;
     }
   }
 
   function enterGuest() {
+    clearTimeout(mirrorTimer);
+    if (mode.value === 'cloud') mirrorToDevice();
+    cloudLoaded = false;
+    offlineCopy.value = false;
     loadToken++;
     mode.value = 'guest';
     loading.value = false;
@@ -714,6 +852,7 @@ export const useAttendanceStore = defineStore('attendance', () => {
     syncReport,
     syncReportOpen,
     lastVerifiedAt,
+    offlineCopy,
     reloadCloud,
     reopenOffer,
     retryVerify,
