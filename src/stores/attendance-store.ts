@@ -206,6 +206,8 @@ export const useAttendanceStore = defineStore('attendance', () => {
   const lastVerifiedAt = ref(''); // when the account was last confirmed to hold everything
   // Signed in, but the account could not be reached: the screen shows the copy saved on this device.
   const offlineCopy = ref(false);
+  // Live updates from other devices: off (not signed in), connecting, on, or reconnecting.
+  const live = ref<'off' | 'connecting' | 'on' | 'reconnecting'>('off');
 
   // False while the sign-in is being checked or the account's data is loading.
   const ready = computed(() => auth.ready && !loading.value && !loadError.value);
@@ -338,6 +340,121 @@ export const useAttendanceStore = defineStore('attendance', () => {
     });
   }
 
+  // ---- Live updates ----
+  // While signed in, changes made on other devices (or other windows) of the same account arrive
+  // by Supabase Realtime and are applied to the screen at once. Changes are applied by id, so one
+  // that this device made itself (which also comes back) changes nothing.
+  let liveId = 0;
+  let stopLiveFeed: (() => void) | null = null;
+  let importing = false; // an import is replacing everything: its own messages are ignored
+  const recentlyDeleted = new Set<string>(); // ids removed here, so a late message cannot bring them back
+  function forget(id: string) {
+    recentlyDeleted.add(id);
+    setTimeout(() => recentlyDeleted.delete(id), 60_000);
+  }
+
+  function applyRemote(change: cloud.RemoteChange) {
+    if (mode.value !== 'cloud' || !cloudLoaded || importing) return;
+    if (change.op === 'delete') {
+      if (change.kind === 'class') {
+        classes.value = classes.value.filter((c) => c.id !== change.id);
+      } else if (change.kind === 'student') {
+        const gone = studentById(change.id);
+        if (gone && pendingToken.value === gone.qrToken) pendingToken.value = null;
+        students.value = students.value.filter((s) => s.id !== change.id);
+        records.value = records.value.filter((r) => r.studentId !== change.id);
+      } else {
+        records.value = records.value.filter((r) => r.id !== change.id);
+      }
+      return;
+    }
+    if (change.kind === 'class') {
+      const have = classById(change.item.id);
+      if (have) have.className = change.item.className;
+      else if (change.op === 'insert' && !recentlyDeleted.has(change.item.id)) {
+        classes.value.push(change.item);
+      }
+    } else if (change.kind === 'student') {
+      const have = studentById(change.item.id);
+      if (have) Object.assign(have, change.item);
+      else if (change.op === 'insert' && !recentlyDeleted.has(change.item.id)) {
+        students.value.push(change.item);
+      }
+    } else {
+      const item = change.item;
+      const have = records.value.find((r) => r.id === item.id);
+      if (have) {
+        Object.assign(have, item);
+      } else if (
+        change.op === 'insert' &&
+        !recentlyDeleted.has(item.id) &&
+        !recentlyDeleted.has(item.studentId) &&
+        !recordFor(item.studentId, item.session, item.scan, item.eventDate)
+      ) {
+        records.value.push(item);
+      }
+    }
+  }
+
+  // Downloads the account again and shows it, for anything a message may have missed (while the
+  // connection was down, or the page was in the background). It waits when this device still has
+  // changes to send, so those are never replaced, and skips if something changed meanwhile.
+  let refreshing = false;
+  async function refreshQuietly() {
+    if (mode.value !== 'cloud' || !cloudLoaded || refreshing || importing) return;
+    if (pendingSync.value || syncError.value) return;
+    refreshing = true;
+    const token = loadToken;
+    const seen = version;
+    try {
+      const data = await cloud.fetchAllData();
+      if (token !== loadToken || seen !== version || pendingSync.value) return;
+      classes.value = data.classes;
+      students.value = data.students;
+      records.value = data.records;
+    } catch {
+      /* the next message, or coming back to the page, tries again */
+    } finally {
+      refreshing = false;
+    }
+  }
+
+  function stopLive() {
+    liveId++;
+    stopLiveFeed?.();
+    stopLiveFeed = null;
+    live.value = 'off';
+  }
+  function startLive() {
+    stopLive();
+    const id = liveId;
+    live.value = 'connecting';
+    try {
+      stopLiveFeed = cloud.subscribeToChanges(
+        (change) => {
+          if (id === liveId) applyRemote(change);
+        },
+        (status) => {
+          if (id !== liveId) return;
+          if (status === 'SUBSCRIBED') {
+            live.value = 'on';
+            void refreshQuietly(); // closes the gap between the download and the connection
+          } else {
+            live.value = 'reconnecting';
+          }
+        },
+      );
+    } catch {
+      live.value = 'off';
+    }
+  }
+  if (typeof document !== 'undefined') {
+    // Coming back to the page (a phone that was asleep, another tab) shows the latest data.
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') void refreshQuietly();
+    });
+  }
+
   // Data on the screen or on the device that the account may not have: changes that failed to send
   // (before a reload), or what was recorded from the device copy while the account was out of
   // reach. Returns null when there is none.
@@ -392,6 +509,7 @@ export const useAttendanceStore = defineStore('attendance', () => {
       return false;
     }
     const device = loadSaved();
+    stopLive();
     mode.value = 'guest';
     classes.value = device.classes;
     students.value = device.students;
@@ -404,6 +522,7 @@ export const useAttendanceStore = defineStore('attendance', () => {
   async function enterCloud() {
     const token = ++loadToken;
     const unsent = takeUnsent();
+    stopLive();
     cloudLoaded = false;
     offlineCopy.value = false;
     mode.value = 'cloud';
@@ -422,6 +541,7 @@ export const useAttendanceStore = defineStore('attendance', () => {
       cloudLoaded = true;
       mirrorUid = auth.userId ?? '';
       if (unsent) sendUnsent(unsent);
+      startLive();
       offerDeviceData(forceOffer);
       forceOffer = false;
     } catch (e) {
@@ -433,6 +553,7 @@ export const useAttendanceStore = defineStore('attendance', () => {
 
   function enterGuest() {
     clearTimeout(mirrorTimer);
+    stopLive();
     if (mode.value === 'cloud') mirrorToDevice();
     cloudLoaded = false;
     offlineCopy.value = false;
@@ -625,6 +746,7 @@ export const useAttendanceStore = defineStore('attendance', () => {
   function deleteClass(id: string): 'ok' | 'has-students' {
     if (students.value.some((s) => s.classId === id)) return 'has-students';
     classes.value = classes.value.filter((c) => c.id !== id);
+    forget(id);
     sync(() => cloud.deleteClassRemote(id));
     return 'ok';
   }
@@ -658,6 +780,7 @@ export const useAttendanceStore = defineStore('attendance', () => {
     if (student && pendingToken.value === student.qrToken) pendingToken.value = null;
     students.value = students.value.filter((s) => s.id !== id);
     records.value = records.value.filter((r) => r.studentId !== id);
+    forget(id);
     sync(() => cloud.deleteStudentRemote(id));
   }
   // Gives the student a new QR token. Attendance records stay linked by student id.
@@ -775,7 +898,12 @@ export const useAttendanceStore = defineStore('attendance', () => {
     if (mode.value === 'cloud') {
       const token = loadToken;
       await flush(); // changes still waiting to be sent must not land after the replacement
-      next = await cloud.replaceAllData(data);
+      importing = true; // the many delete and insert messages of the replacement are ignored
+      try {
+        next = await cloud.replaceAllData(data);
+      } finally {
+        importing = false;
+      }
       if (token !== loadToken || mode.value !== 'cloud') {
         throw new Error('You signed out while importing. Check your data and import again.');
       }
@@ -831,6 +959,7 @@ export const useAttendanceStore = defineStore('attendance', () => {
   // Used by Undo right after a record is saved.
   function removeRecord(id: string) {
     records.value = records.value.filter((r) => r.id !== id);
+    forget(id);
     sync(() => cloud.deleteRecordRemote(id));
   }
 
@@ -853,6 +982,7 @@ export const useAttendanceStore = defineStore('attendance', () => {
     syncReportOpen,
     lastVerifiedAt,
     offlineCopy,
+    live,
     reloadCloud,
     reopenOffer,
     retryVerify,

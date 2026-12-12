@@ -66,6 +66,22 @@ async function fetchAll<T>(table: string): Promise<T[]> {
   return rows;
 }
 
+const fromClassRow = (c: ClassRow): ClassItem => ({ id: c.id, className: c.class_name });
+const fromStudentRow = (s: StudentRow): Student => ({
+  id: s.id,
+  classId: s.class_id,
+  fullName: s.full_name,
+  qrToken: s.qr_token,
+});
+const fromRecordRow = (r: RecordRow): AttendanceRecord => ({
+  id: r.id,
+  studentId: r.student_id,
+  eventDate: r.event_date,
+  session: r.session,
+  scan: r.scan,
+  scannedAt: r.scanned_at,
+});
+
 export async function fetchAllData() {
   const [classes, students, records] = await Promise.all([
     fetchAll<ClassRow>('classes'),
@@ -73,21 +89,9 @@ export async function fetchAllData() {
     fetchAll<RecordRow>('attendance'),
   ]);
   return {
-    classes: classes.map((c): ClassItem => ({ id: c.id, className: c.class_name })),
-    students: students.map((s): Student => ({
-      id: s.id,
-      classId: s.class_id,
-      fullName: s.full_name,
-      qrToken: s.qr_token,
-    })),
-    records: records.map((r): AttendanceRecord => ({
-      id: r.id,
-      studentId: r.student_id,
-      eventDate: r.event_date,
-      session: r.session,
-      scan: r.scan,
-      scannedAt: r.scanned_at,
-    })),
+    classes: classes.map(fromClassRow),
+    students: students.map(fromStudentRow),
+    records: records.map(fromRecordRow),
   };
 }
 
@@ -186,4 +190,58 @@ export async function deleteStudentRemote(id: string) {
 export async function deleteRecordRemote(id: string) {
   const { error } = await client().from('attendance').delete().eq('id', id);
   fail(error);
+}
+
+// ---- Live updates ----
+// Supabase Realtime sends a message when a row of this account is added, changed or deleted, on
+// this device or on any other. The tables must be added to the realtime publication (see
+// supabase/migrations/005_realtime.sql). Access rules apply, so only the account's own rows arrive.
+export type RemoteChange =
+  | { kind: 'class'; op: 'insert' | 'update'; item: ClassItem }
+  | { kind: 'student'; op: 'insert' | 'update'; item: Student }
+  | { kind: 'record'; op: 'insert' | 'update'; item: AttendanceRecord }
+  | { kind: 'class' | 'student' | 'record'; op: 'delete'; id: string };
+
+export type LiveStatus = 'SUBSCRIBED' | 'TIMED_OUT' | 'CLOSED' | 'CHANNEL_ERROR';
+
+// Starts listening. Returns the function that stops it. `onStatus` reports when the connection is
+// made, lost or closed, so the caller can download the data again for anything missed meanwhile.
+export function subscribeToChanges(
+  onChange: (change: RemoteChange) => void,
+  onStatus: (status: LiveStatus) => void,
+) {
+  const db = client();
+  const channel = db.channel(`account-data-${crypto.randomUUID()}`);
+
+  function listen<Row extends { id: string }>(
+    table: string,
+    toChange: (op: 'insert' | 'update', row: Row) => RemoteChange,
+    kind: 'class' | 'student' | 'record',
+  ) {
+    channel.on('postgres_changes', { event: '*', schema: 'public', table }, (payload) => {
+      if (payload.eventType === 'DELETE') {
+        const id = (payload.old as { id?: string }).id;
+        if (id) onChange({ kind, op: 'delete', id });
+        return;
+      }
+      const op = payload.eventType === 'INSERT' ? 'insert' : 'update';
+      onChange(toChange(op, payload.new as Row));
+    });
+  }
+  listen<ClassRow>('classes', (op, r) => ({ kind: 'class', op, item: fromClassRow(r) }), 'class');
+  listen<StudentRow>(
+    'students',
+    (op, r) => ({ kind: 'student', op, item: fromStudentRow(r) }),
+    'student',
+  );
+  listen<RecordRow>(
+    'attendance',
+    (op, r) => ({ kind: 'record', op, item: fromRecordRow(r) }),
+    'record',
+  );
+
+  channel.subscribe((status) => onStatus(status));
+  return () => {
+    void db.removeChannel(channel);
+  };
 }

@@ -109,6 +109,17 @@
         >
           Last checked: {{ new Date(store.lastVerifiedAt).toLocaleString() }}
         </q-item-label>
+        <q-item-label
+          v-if="store.mode === 'cloud' && store.live !== 'off'"
+          caption
+          class="q-px-md q-pb-sm text-grey-7"
+        >
+          {{
+            store.live === 'on'
+              ? 'Live updates are on.'
+              : 'Live updates: connecting. Changes from other devices may be late.'
+          }}
+        </q-item-label>
         <q-item-label v-if="store.mode === 'guest'" caption class="q-px-md q-pb-sm text-negative">
           Clearing the browser's data or switching devices erases it. Export a spreadsheet to keep a
           copy, or sign in to save it in your account.
