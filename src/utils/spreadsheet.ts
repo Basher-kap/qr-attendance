@@ -342,32 +342,13 @@ const DAILY_HEADERS = [
   'Status',
 ] as const;
 
-// One sheet named "{date} Attendance" with every student of every class and the time of each
-// check-in and check-out on that date, so a cell never holds more than one value.
+// One sheet (tab) per class, named after the class, each listing the class's students with the time
+// of each check-in and check-out on that date, so a cell never holds more than one value.
 // Status: Present when all four check-ins and check-outs exist, Incomplete when some are
 // missing, Absent when the student has no record on the date.
 export async function buildDailyExport(data: ExportData, date: string) {
   const Excel = await loadExcel();
   const wb = new Excel.Workbook();
-  const ws = wb.addWorksheet(sheetName(`${date} Attendance`, new Set()));
-  ws.columns = [
-    { width: 8 },
-    { width: 30 },
-    { width: 18 },
-    { width: 16 },
-    { width: 16 },
-    { width: 16 },
-    { width: 16 },
-    { width: 12 },
-  ];
-  const header = ws.addRow([...DAILY_HEADERS]);
-  header.font = { bold: true };
-  header.eachCell((cell) => {
-    cell.border = { bottom: { style: 'thin' } };
-  });
-  for (const col of [4, 5, 6, 7, 8]) ws.getColumn(col).alignment = { horizontal: 'center' };
-  ws.views = [{ state: 'frozen', ySplit: 1 }];
-  ws.autoFilter = { from: 'A1', to: 'H1' };
 
   const timeBySlot = new Map<string, string>();
   for (const r of data.records) {
@@ -385,23 +366,51 @@ export async function buildDailyExport(data: ExportData, date: string) {
     return count === 4 ? 'Present' : count === 0 ? 'Absent' : 'Incomplete';
   };
 
+  const addSheet = (name: string) => {
+    const ws = wb.addWorksheet(name);
+    ws.columns = [
+      { width: 8 },
+      { width: 30 },
+      { width: 18 },
+      { width: 16 },
+      { width: 16 },
+      { width: 16 },
+      { width: 16 },
+      { width: 12 },
+    ];
+    const header = ws.addRow([...DAILY_HEADERS]);
+    header.font = { bold: true };
+    header.eachCell((cell) => {
+      cell.border = { bottom: { style: 'thin' } };
+    });
+    for (const col of [4, 5, 6, 7, 8]) ws.getColumn(col).alignment = { horizontal: 'center' };
+    ws.views = [{ state: 'frozen', ySplit: 1 }];
+    ws.autoFilter = { from: 'A1', to: 'H1' };
+    return ws;
+  };
+
+  const used = new Set<string>();
   const classes = [...data.classes].sort((a, b) =>
     a.className.localeCompare(b.className, undefined, { numeric: true, sensitivity: 'base' }),
   );
-  let n = 0;
   for (const c of classes) {
-    for (const st of data.students.filter((x) => x.classId === c.id).sort(byName)) {
-      ws.addRow([
-        ++n,
-        st.fullName,
-        c.className,
-        time(st.id, 'morning', 'check_in'),
-        time(st.id, 'morning', 'check_out'),
-        time(st.id, 'afternoon', 'check_in'),
-        time(st.id, 'afternoon', 'check_out'),
-        status(st.id),
-      ]);
-    }
+    const ws = addSheet(sheetName(c.className, used));
+    data.students
+      .filter((x) => x.classId === c.id)
+      .sort(byName)
+      .forEach((st, i) => {
+        ws.addRow([
+          i + 1,
+          st.fullName,
+          c.className,
+          time(st.id, 'morning', 'check_in'),
+          time(st.id, 'morning', 'check_out'),
+          time(st.id, 'afternoon', 'check_in'),
+          time(st.id, 'afternoon', 'check_out'),
+          status(st.id),
+        ]);
+      });
   }
+  if (!classes.length) addSheet(sheetName(`${date} Attendance`, used));
   return toBlob(wb);
 }
