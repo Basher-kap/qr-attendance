@@ -81,7 +81,7 @@
           <q-file
             v-model="file"
             outlined
-            accept=".xlsx"
+            accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             label="Choose .xlsx file"
             :loading="busy"
             @update:model-value="onFile"
@@ -229,12 +229,12 @@ async function doExport() {
   try {
     const data = { classes: store.classes, students: store.students, records: store.records };
     if (exportKind.value === 'daily') {
-      saveFile(
+      await saveFile(
         await buildDailyExport(data, exportDate.value),
         `${exportDate.value} Attendance.xlsx`,
       );
     } else {
-      saveFile(await buildExport(data), `QR_Attendee_${localDate()}.xlsx`);
+      await saveFile(await buildExport(data), `QR_Attendee_${localDate()}.xlsx`);
     }
     exportOpen.value = false;
   } catch {
@@ -307,7 +307,7 @@ async function downloadBackup() {
   error.value = '';
   try {
     const data = { classes: store.classes, students: store.students, records: store.records };
-    saveFile(await buildExport(data), `QR_Attendee_backup_${localDate()}.xlsx`);
+    await saveFile(await buildExport(data), `QR_Attendee_backup_${localDate()}.xlsx`);
   } catch {
     error.value = 'The backup could not be created.';
   }
@@ -328,7 +328,7 @@ async function doImport() {
 }
 
 async function getTemplate() {
-  saveFile(await buildTemplate(), 'QR_Attendee_Template.xlsx');
+  await saveFile(await buildTemplate(), 'QR_Attendee_Template.xlsx');
 }
 defineExpose({ openImport, openExport });
 </script>

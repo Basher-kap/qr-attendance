@@ -311,6 +311,19 @@
       </q-card>
     </q-dialog>
 
+    <q-dialog :model-value="!!pendingFile" @update:model-value="pendingFile = null">
+      <q-card style="min-width: 300px; max-width: 420px">
+        <q-card-section class="text-h6">Your file is ready</q-card-section>
+        <q-card-section>
+          Tap Save to choose where to keep {{ pendingFile?.filename }}.
+        </q-card-section>
+        <q-card-actions align="right">
+          <q-btn flat no-caps label="Cancel" v-close-popup />
+          <q-btn color="primary" no-caps label="Save" @click="savePendingFile" />
+        </q-card-actions>
+      </q-card>
+    </q-dialog>
+
     <q-dialog v-model="logoutOpen">
       <q-card style="min-width: 300px; max-width: 420px">
         <q-card-section class="text-h6">Log out with unsaved changes?</q-card-section>
@@ -477,6 +490,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import ImportExportBar from '../components/ImportExportBar.vue';
+import { pendingFile, savePendingFile } from '../utils/save-file';
 import logoMark from '../assets/logo-mark.svg';
 import { useAttendanceStore } from '../stores/attendance-store';
 import { useAuthStore } from '../stores/auth-store';

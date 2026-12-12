@@ -1,4 +1,5 @@
 import { toDataURL } from 'qrcode';
+import { saveFile } from './save-file';
 
 // "Ana Reyes" -> "Ana-Reyes"
 export function fileSafe(text: string) {
@@ -46,12 +47,5 @@ export async function downloadStudentQr(fullName: string, className: string, tok
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
   if (!blob) throw new Error('Could not create the image');
 
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = `${fileSafe(fullName)}-QR.png`;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
+  await saveFile(blob, `${fileSafe(fullName)}-QR.png`);
 }

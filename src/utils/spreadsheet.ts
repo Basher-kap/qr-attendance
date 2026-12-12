@@ -320,16 +320,7 @@ export async function parseStudents(buffer: ArrayBuffer): Promise<ImportPlan> {
   return plan;
 }
 
-export function saveFile(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
+export { saveFile } from './save-file';
 
 // Clock time of a scan, e.g. "8:02 AM", from the device's local time.
 function clockTime(iso: string) {
