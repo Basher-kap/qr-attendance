@@ -98,8 +98,6 @@ const OLD_STORAGE_KEY = 'qr-attendance:guest:v1'; // numeric ids, converted once
 // Signing out copies the account's data to the device (see mirrorToDevice). MIRROR_KEY holds the
 // fingerprint of the last copy, to tell whether the device data was changed by hand since then.
 const MIRROR_KEY = 'qr-attendance:mirror:v2';
-// The device data that a copy replaced, kept once in case it held scans never sent to an account.
-const BACKUP_KEY = 'qr-attendance:guest:backup:v2';
 // Which account the last copy came from, so the copy is only used for that account.
 const MIRROR_UID_KEY = 'qr-attendance:mirror-uid:v2';
 // Set while the app works from the device copy because the account could not be reached. It holds
@@ -192,6 +190,14 @@ export const useAttendanceStore = defineStore('attendance', () => {
   const students = ref<Student[]>(saved.students);
   const records = ref<AttendanceRecord[]>(saved.records);
   const pendingToken = ref<string | null>(null);
+  // Classes in a fixed order for every list: by name, ignoring capitals and reading numbers as
+  // numbers (so "Grade 2" comes before "Grade 10"). The cloud returns rows in id order, which looks
+  // random, so lists use this instead of `classes`.
+  const sortedClasses = computed(() =>
+    [...classes.value].sort((a, b) =>
+      a.className.localeCompare(b.className, undefined, { numeric: true, sensitivity: 'base' }),
+    ),
+  );
 
   const mode = ref<'guest' | 'cloud'>('guest');
   const loading = ref(false);
@@ -295,22 +301,36 @@ export const useAttendanceStore = defineStore('attendance', () => {
   // student and attendance record as shown on the screen (so scans, new students and edits made
   // while signed in are all kept). It runs shortly after every change while signed in, and once more
   // on sign-out, when the screen then shows it as guest data.
-  // If the device held other guest data that did not come from an earlier copy, it is first kept
-  // aside under BACKUP_KEY, so nothing recorded as a guest is lost.
+  // Data recorded on this device as a guest is never thrown away: when the device holds anything the
+  // account does not have (and it is not just an older copy of the account), the account's data is
+  // ADDED to the device data instead of replacing it.
   function mirrorToDevice() {
     if (!cloudLoaded) return;
-    const data: SavedData = {
+    const account: SavedData = {
       classes: classes.value,
       students: students.value,
       records: records.value,
     };
     try {
       const existing = loadSaved();
-      if (!isEmptyData(existing) && fingerprint(existing) !== localStorage.getItem(MIRROR_KEY)) {
-        localStorage.setItem(BACKUP_KEY, JSON.stringify(existing));
+      const olderCopy = fingerprint(existing) === localStorage.getItem(MIRROR_KEY);
+      const unsynced = planMerge(existing, account).stats;
+      const hasGuestOnlyData =
+        !olderCopy && unsynced.classesAdded + unsynced.studentsAdded + unsynced.recordsAdded > 0;
+      if (hasGuestOnlyData) {
+        const add = planMerge(account, existing);
+        localStorage.setItem(
+          STORAGE_KEY,
+          JSON.stringify({
+            classes: existing.classes.concat(add.classes),
+            students: existing.students.concat(add.students),
+            records: existing.records.concat(add.records),
+          }),
+        );
+      } else {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(account));
+        localStorage.setItem(MIRROR_KEY, fingerprint(account));
       }
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-      localStorage.setItem(MIRROR_KEY, fingerprint(data));
       localStorage.setItem(MIRROR_UID_KEY, mirrorUid);
       saveFailed.value = false;
     } catch {
@@ -965,6 +985,7 @@ export const useAttendanceStore = defineStore('attendance', () => {
 
   return {
     classes,
+    sortedClasses,
     students,
     records,
     pendingToken,

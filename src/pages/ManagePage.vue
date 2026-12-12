@@ -5,7 +5,7 @@
       <div class="text-grey-7 q-mb-md">Choose a class to view or add students.</div>
       <q-list bordered separator>
         <q-item
-          v-for="c in store.classes"
+          v-for="c in store.sortedClasses"
           :key="c.id"
           clickable
           v-ripple

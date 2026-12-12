@@ -42,7 +42,7 @@
         <q-separator class="q-my-sm" />
         <q-item-label header>Classes</q-item-label>
         <q-item
-          v-for="c in store.classes"
+          v-for="c in store.sortedClasses"
           :key="c.id"
           clickable
           v-ripple

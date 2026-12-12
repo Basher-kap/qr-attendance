@@ -228,7 +228,7 @@ const editOpen = ref(false);
 const editName = ref('');
 const editClassId = ref('');
 const classOptions = computed(() =>
-  store.classes.map((c) => ({ label: c.className, value: c.id })),
+  store.sortedClasses.map((c) => ({ label: c.className, value: c.id })),
 );
 function openEdit() {
   if (!student.value) return;
