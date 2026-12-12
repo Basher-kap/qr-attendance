@@ -62,12 +62,16 @@
     </q-card>
   </q-dialog>
 
-  <q-dialog v-model="importOpen">
+  <q-dialog v-model="importOpen" :persistent="busy">
     <q-card style="min-width: 320px; max-width: 460px; width: 100%">
       <q-card-section class="text-h6">Import from spreadsheet</q-card-section>
 
       <template v-if="step === 'pick'">
         <q-card-section class="column q-gutter-y-md">
+          <q-banner dense class="bg-orange-1 text-grey-9">
+            Importing <b>replaces all your data</b>. Every class, student and attendance record
+            currently in the app is deleted and the file takes its place.
+          </q-banner>
           <div class="text-grey-7">
             Use an .xlsx file with one sheet (tab) per class. All sheets are imported together. The
             sheet name is the class name, and each row needs a Full Name. Attendance in the Morning
@@ -100,26 +104,22 @@
         </q-card-actions>
       </template>
 
-      <template v-else-if="step === 'preview'">
+      <template v-else-if="step === 'preview' && preview">
         <q-card-section class="column q-gutter-y-sm">
-          <div class="text-grey-7">This is what the import will add. Nothing is saved yet.</div>
+          <q-banner dense class="bg-red-1 text-negative">
+            <div class="text-weight-bold">This replaces everything in the app.</div>
+            <div>
+              Deleted now: {{ describe(preview.current) }}.<br />
+              Saved from the file: {{ describe(preview.incoming) }}.
+            </div>
+          </q-banner>
           <q-list bordered separator>
-            <q-item v-for="row in preview" :key="row.name">
+            <q-item v-for="row in preview.rows" :key="row.name">
               <q-item-section>
-                <q-item-label>
-                  {{ row.name }}
-                  <q-badge v-if="row.isNewClass" color="primary" class="q-ml-sm">New class</q-badge>
-                </q-item-label>
+                <q-item-label>{{ row.name }}</q-item-label>
                 <q-item-label caption>
-                  {{ row.toAdd }} new {{ row.toAdd === 1 ? 'student' : 'students'
-                  }}<span v-if="row.alreadyThere">, {{ row.alreadyThere }} already in the app</span>
-                </q-item-label>
-                <q-item-label v-if="row.recordsToAdd || row.recordsAlreadyThere" caption>
-                  {{ row.recordsToAdd }} attendance
-                  {{ row.recordsToAdd === 1 ? 'record' : 'records' }} to add<span
-                    v-if="row.recordsAlreadyThere"
-                    >, {{ row.recordsAlreadyThere }} already in the app</span
-                  >
+                  {{ row.students }} {{ row.students === 1 ? 'student' : 'students' }},
+                  {{ row.records }} attendance {{ row.records === 1 ? 'record' : 'records' }}
                 </q-item-label>
               </q-item-section>
             </q-item>
@@ -127,35 +127,50 @@
           <q-banner v-if="plan && plan.warnings.length" dense class="bg-orange-1 text-grey-9">
             <div v-for="(w, i) in plan.warnings" :key="i">{{ w }}</div>
           </q-banner>
+          <q-btn
+            v-if="preview.current.classes || preview.current.students || preview.current.records"
+            flat
+            dense
+            no-caps
+            color="primary"
+            icon="download"
+            label="Download a backup of the current data first"
+            :disable="busy"
+            @click="downloadBackup"
+          />
+          <q-checkbox
+            v-model="confirmed"
+            :disable="busy"
+            label="I understand the current data will be deleted"
+          />
+          <q-banner v-if="error" dense class="bg-red-1 text-negative">{{ error }}</q-banner>
         </q-card-section>
         <q-card-actions align="right">
-          <q-btn flat no-caps label="Back" @click="reset" />
-          <q-btn color="primary" no-caps label="Import" :disable="!canImport" @click="doImport" />
+          <q-btn flat no-caps label="Back" :disable="busy" @click="reset" />
+          <q-btn
+            color="negative"
+            no-caps
+            label="Replace all data"
+            :loading="busy"
+            :disable="!canImport"
+            @click="doImport"
+          />
         </q-card-actions>
       </template>
 
       <template v-else>
         <q-card-section v-if="summary" class="column q-gutter-y-xs">
-          <div>
-            Added {{ summary.studentsAdded }}
-            {{ summary.studentsAdded === 1 ? 'student' : 'students' }} and
-            {{ summary.classesAdded }} {{ summary.classesAdded === 1 ? 'class' : 'classes' }}.
-          </div>
-          <div>
-            Added {{ summary.recordsAdded }} attendance
-            {{ summary.recordsAdded === 1 ? 'record' : 'records' }}.
-          </div>
-          <div v-if="summary.studentsSkipped" class="text-grey-7">
-            Skipped {{ summary.studentsSkipped }} already in the app.
-          </div>
+          <div>All data was replaced with the file.</div>
+          <div>Deleted: {{ describe(summary.removed) }}.</div>
+          <div>Saved: {{ describe(summary.added) }}.</div>
           <div v-if="summary.recordsSkipped" class="text-grey-7">
-            Skipped {{ summary.recordsSkipped }} attendance
-            {{ summary.recordsSkipped === 1 ? 'record' : 'records' }} already in the app.
+            Ignored {{ summary.recordsSkipped }} repeated attendance
+            {{ summary.recordsSkipped === 1 ? 'record' : 'records' }} in the file.
           </div>
           <div v-if="summary.tokensReplaced" class="text-grey-7">
             {{ summary.tokensReplaced }} QR
-            {{ summary.tokensReplaced === 1 ? 'value was' : 'values were' }} already used, so new
-            ones were created.
+            {{ summary.tokensReplaced === 1 ? 'value was' : 'values were' }} repeated in the file,
+            so new ones were created.
           </div>
         </q-card-section>
         <q-card-actions align="right">
@@ -171,8 +186,9 @@ import { computed, ref } from 'vue';
 import {
   localDate,
   useAttendanceStore,
+  type ImportCounts,
   type ImportPlan,
-  type ImportPreviewRow,
+  type ImportPreview,
   type ImportSummary,
 } from '../stores/attendance-store';
 import {
@@ -228,24 +244,32 @@ async function doExport() {
   }
 }
 
-// Import
+// Import (replaces all the data)
 const importOpen = ref(false);
 const step = ref<'pick' | 'preview' | 'done'>('pick');
 const file = ref<File | null>(null);
 const plan = ref<ImportPlan | null>(null);
-const preview = ref<ImportPreviewRow[]>([]);
+const preview = ref<ImportPreview | null>(null);
 const summary = ref<ImportSummary | null>(null);
+const confirmed = ref(false);
 
-const canImport = computed(() =>
-  preview.value.some((r) => r.toAdd > 0 || r.isNewClass || r.recordsToAdd > 0),
-);
+const canImport = computed(() => !!plan.value && confirmed.value && !busy.value);
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+const describe = (c: ImportCounts) =>
+  [
+    plural(c.classes, 'class', 'classes'),
+    plural(c.students, 'student', 'students'),
+    plural(c.records, 'attendance record', 'attendance records'),
+  ].join(', ');
 
 function reset() {
   step.value = 'pick';
   file.value = null;
   plan.value = null;
-  preview.value = [];
+  preview.value = null;
   summary.value = null;
+  confirmed.value = false;
   error.value = '';
 }
 
@@ -267,6 +291,7 @@ async function onFile(picked: File | File[] | null) {
     }
     plan.value = parsed;
     preview.value = store.previewImport(parsed);
+    confirmed.value = false;
     step.value = 'preview';
   } catch (e) {
     error.value =
@@ -278,10 +303,28 @@ async function onFile(picked: File | File[] | null) {
   }
 }
 
-function doImport() {
-  if (!plan.value) return;
-  summary.value = store.applyImport(plan.value);
-  step.value = 'done';
+async function downloadBackup() {
+  error.value = '';
+  try {
+    const data = { classes: store.classes, students: store.students, records: store.records };
+    saveFile(await buildExport(data), `QR_Attendee_backup_${localDate()}.xlsx`);
+  } catch {
+    error.value = 'The backup could not be created.';
+  }
+}
+
+async function doImport() {
+  if (!plan.value || !confirmed.value) return;
+  busy.value = true;
+  error.value = '';
+  try {
+    summary.value = await store.applyImport(plan.value);
+    step.value = 'done';
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : 'The import failed. Nothing was changed.';
+  } finally {
+    busy.value = false;
+  }
 }
 
 async function getTemplate() {

@@ -1,5 +1,5 @@
 import { supabase } from './supabase';
-import type { AttendanceRecord, ClassItem, Student } from '../stores/attendance-store';
+import type { AttendanceRecord, ClassItem, SavedData, Student } from '../stores/attendance-store';
 
 // All calls to the user's cloud data (Supabase). Row level security makes every query
 // return only the signed-in account's own rows, so no filtering by owner is needed here.
@@ -111,6 +111,54 @@ export const insertStudents = (list: Student[]) =>
 // A repeated record (same student, day, session and type) is ignored instead of failing.
 export const insertRecords = (list: AttendanceRecord[]) =>
   insertChunks('attendance', list.map(toRecordRow), 'student_id,event_date,session,scan');
+
+// Removes every row of the signed-in account. Row level security limits each delete to the
+// account's own rows, and Supabase requires a filter on a delete, so "id is not null" is used to
+// match all of them. Order matters: records and students first, because a class that still has
+// students cannot be deleted (on delete restrict).
+async function deleteAllRows(table: string) {
+  const { error } = await client().from(table).delete().not('id', 'is', null);
+  fail(error);
+}
+async function wipeAllData() {
+  await deleteAllRows('attendance');
+  await deleteAllRows('students');
+  await deleteAllRows('classes');
+}
+async function writeAllData(data: SavedData) {
+  // Parents before children: classes, then students, then their records.
+  await insertClasses(data.classes);
+  await insertStudents(data.students);
+  await insertRecords(data.records);
+}
+
+// Replaces everything in the account with `next`. The database has no single "replace" step
+// that can be called from the browser, so this is delete, then insert. To make that safe, the
+// account's current data is downloaded first; if anything fails halfway, it is wiped again and the
+// downloaded copy is written back. Returns the account's data as it is after the replace
+// (downloaded again), so the caller shows what is really saved.
+export async function replaceAllData(next: SavedData): Promise<SavedData> {
+  const previous = await fetchAllData();
+  try {
+    await wipeAllData();
+    await writeAllData(next);
+  } catch (e) {
+    const reason = e instanceof Error ? e.message : 'Something went wrong.';
+    try {
+      await wipeAllData();
+      await writeAllData(previous);
+    } catch {
+      throw new Error(
+        `${reason} The previous data could not be fully put back. Import the backup file you downloaded, if you have one.`,
+        { cause: e },
+      );
+    }
+    throw new Error(`${reason} Nothing was changed: your previous data was put back.`, {
+      cause: e,
+    });
+  }
+  return fetchAllData();
+}
 
 export async function renameClassRemote(id: string, className: string) {
   const { error } = await client().from('classes').update({ class_name: className }).eq('id', id);

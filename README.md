@@ -7,7 +7,7 @@ A QR code-based student attendance monitoring system for event premises. Student
 - Opens straight on the home screen. Guests can use every feature, with data saved on the device
 - Optional sign-in with Google, or with an email and a password made for this app (the app never asks for a Google password): data is saved in the user's own account and is private to it. After sign-in, "Sync device data" in the menu sends the attendance recorded on the device as a guest to the signed-in account (it never asks by itself, so another clerk signing in is not prompted), then checks that every class, student and attendance record reached the account
 - Manage classes and students, with each student's QR code viewable and downloadable in the app
-- Import and export classes, students and attendance as .xlsx spreadsheets. The all-classes export holds the date and time of every scan, and importing it restores the attendance records
+- Import and export classes, students and attendance as .xlsx spreadsheets. The all-classes export holds the date and time of every scan. Importing a file **replaces all the data** (in the signed-in account, or on the device as a guest) with the file's content, so it can be used to update the cloud data by hand. A backup can be downloaded first, and if saving to the cloud fails the previous data is put back
 - Scan a student's QR code with the device camera, review the details, and confirm
 - Morning and afternoon check-in and check-out, with a timestamp for every scan
 - Works offline: after the first visit online, the app opens and records attendance with no internet (guest data is stored on the device; signed-in changes need a connection to save)

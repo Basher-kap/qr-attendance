@@ -58,21 +58,27 @@ export interface ImportPlan {
   classes: { name: string; students: ParsedStudent[] }[];
   warnings: string[];
 }
+export interface ImportCounts {
+  classes: number;
+  students: number;
+  records: number;
+}
 export interface ImportPreviewRow {
   name: string;
-  isNewClass: boolean;
-  toAdd: number;
-  alreadyThere: number;
-  recordsToAdd: number;
-  recordsAlreadyThere: number;
+  students: number;
+  records: number;
+}
+// What an import would do: everything in the app is removed and replaced by the file.
+export interface ImportPreview {
+  current: ImportCounts; // in the app now, deleted by the import
+  incoming: ImportCounts; // in the file, saved by the import
+  rows: ImportPreviewRow[];
 }
 export interface ImportSummary {
-  classesAdded: number;
-  studentsAdded: number;
-  studentsSkipped: number;
-  tokensReplaced: number;
-  recordsAdded: number;
-  recordsSkipped: number;
+  removed: ImportCounts;
+  added: ImportCounts;
+  tokensReplaced: number; // a QR value repeated in the file got a new value
+  recordsSkipped: number; // the same scan repeated in the file
 }
 
 // Progress of the last "sync this device's data to my account", from sending to the check that
@@ -84,7 +90,6 @@ export interface SyncReport {
   verifiedRecords: number; // attendance records confirmed in the account
   error: string;
 }
-const sameText = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 const message = (e: unknown) => (e instanceof Error ? e.message : 'Something went wrong.');
 
 // ---- Guest data: saved in this browser (localStorage) ----
@@ -529,105 +534,129 @@ export const useAttendanceStore = defineStore('attendance', () => {
   }
 
   // ---- Spreadsheet import ----
-  // One attendance record per student, day, session and type, like the rule in the database.
-  const recordKey = (
-    studentId: string,
-    r: { eventDate: string; session: Session; scan: ScanType },
-  ) => `${studentId}|${r.eventDate}|${r.session}|${r.scan}`;
-  const recordKeys = () => new Set(records.value.map((r) => recordKey(r.studentId, r)));
+  // Importing REPLACES all the data: every class, student and attendance record in the app (or in
+  // the signed-in account) is deleted and the content of the file is saved in its place. This is
+  // how the cloud data is updated by hand from a file, e.g. one exported from the device.
+  const currentCounts = (): ImportCounts => ({
+    classes: classes.value.length,
+    students: students.value.length,
+    records: records.value.length,
+  });
 
-  // Shows what an import would do, without changing anything.
-  function previewImport(plan: ImportPlan): ImportPreviewRow[] {
-    const have = recordKeys();
-    return plan.classes.map((c) => {
-      const cls = classes.value.find((x) => sameText(x.className, c.name));
-      const existing = cls ? studentsOfClass(cls.id) : [];
-      let alreadyThere = 0;
-      let recordsToAdd = 0;
-      let recordsAlreadyThere = 0;
-      for (const s of c.students) {
-        const match = existing.find((e) => sameText(e.fullName, s.fullName));
-        if (match) alreadyThere++;
-        for (const r of s.records ?? []) {
-          if (match && have.has(recordKey(match.id, r))) recordsAlreadyThere++;
-          else recordsToAdd++;
-        }
-      }
-      return {
-        name: c.name,
-        isNewClass: !cls,
-        toAdd: c.students.length - alreadyThere,
-        alreadyThere,
-        recordsToAdd,
-        recordsAlreadyThere,
-      };
-    });
-  }
+  // Turns the file into the data that will be saved. Nothing in the app is changed here.
+  // A QR value from the file is kept when it is used only once in the file, so printed codes stay
+  // valid. Ids are created new. A class, student or scan repeated in the file is kept once.
+  function buildReplacement(plan: ImportPlan) {
+    const data: SavedData = { classes: [], students: [], records: [] };
+    let tokensReplaced = 0;
+    let recordsSkipped = 0;
+    const usedTokens = new Set<string>();
+    const recordKeys = new Set<string>();
+    const rows: ImportPreviewRow[] = [];
+    const classByName = new Map<string, ClassItem>();
+    const rowByClass = new Map<string, ImportPreviewRow>();
+    const studentKeys = new Set<string>();
 
-  // Adds missing classes and students. Existing students (same name in the same class) are skipped.
-  // A QR value from the file is kept when it is not used yet, so printed codes stay valid.
-  // Attendance in the file is added too (duplicates skipped). In cloud mode everything new is sent
-  // in one batch, students before their records.
-  function applyImport(plan: ImportPlan): ImportSummary {
-    const summary: ImportSummary = {
-      classesAdded: 0,
-      studentsAdded: 0,
-      studentsSkipped: 0,
-      tokensReplaced: 0,
-      recordsAdded: 0,
-      recordsSkipped: 0,
-    };
-    const usedTokens = new Set(students.value.map((s) => s.qrToken));
-    const newClasses: ClassItem[] = [];
-    const newStudents: Student[] = [];
-    const newRecords: AttendanceRecord[] = [];
-    const have = recordKeys();
-    // Attendance read from the file, added for new and existing students alike.
-    const addRecords = (studentId: string, parsed: ParsedStudent) => {
-      for (const r of parsed.records ?? []) {
-        const key = recordKey(studentId, r);
-        if (have.has(key)) {
-          summary.recordsSkipped++;
-          continue;
-        }
-        have.add(key);
-        newRecords.push({ id: crypto.randomUUID(), studentId, ...r });
-        summary.recordsAdded++;
-      }
-    };
     for (const c of plan.classes) {
-      let cls: ClassItem | undefined = classes.value.find((x) => sameText(x.className, c.name));
-      if (!cls) {
-        cls = createClass(c.name);
-        newClasses.push(cls);
-        summary.classesAdded++;
+      const name = cleanName(c.name) || 'Unnamed';
+      const nameKey = name.toLowerCase();
+      let cls = classByName.get(nameKey);
+      let row = rowByClass.get(nameKey);
+      if (!cls || !row) {
+        cls = { id: crypto.randomUUID(), className: name };
+        classByName.set(nameKey, cls);
+        data.classes.push(cls);
+        row = { name, students: 0, records: 0 };
+        rowByClass.set(nameKey, row);
+        rows.push(row);
       }
       for (const s of c.students) {
-        const existing = studentsOfClass(cls.id).find((e) => sameText(e.fullName, s.fullName));
-        if (existing) {
-          summary.studentsSkipped++;
-          addRecords(existing.id, s);
-          continue;
-        }
+        const fullName = cleanName(s.fullName);
+        if (!fullName) continue;
+        const studentKey = `${cls.id}|${fullName.toLowerCase()}`;
+        if (studentKeys.has(studentKey)) continue;
+        studentKeys.add(studentKey);
         let token = s.qrToken;
         if (!token || usedTokens.has(token)) {
-          if (token) summary.tokensReplaced++;
+          if (token) tokensReplaced++;
           token = crypto.randomUUID();
         }
         usedTokens.add(token);
-        const created = createStudent(cls.id, s.fullName, token);
-        newStudents.push(created);
-        summary.studentsAdded++;
-        addRecords(created.id, s);
+        const student: Student = {
+          id: crypto.randomUUID(),
+          classId: cls.id,
+          fullName,
+          qrToken: token,
+        };
+        data.students.push(student);
+        row.students++;
+        for (const r of s.records ?? []) {
+          const key = recordKey(student.id, r);
+          if (recordKeys.has(key)) {
+            recordsSkipped++;
+            continue;
+          }
+          recordKeys.add(key);
+          data.records.push({ id: crypto.randomUUID(), studentId: student.id, ...r });
+          row.records++;
+        }
       }
     }
-    if (newRecords.length) records.value = records.value.concat(newRecords);
-    sync(async () => {
-      await cloud.insertClasses(newClasses);
-      await cloud.insertStudents(newStudents);
-      await cloud.insertRecords(newRecords);
-    });
-    return summary;
+    return { data, rows, tokensReplaced, recordsSkipped };
+  }
+  // One attendance record per student, day, session and type, like the rule in the database.
+  function recordKey(
+    studentId: string,
+    r: { eventDate: string; session: Session; scan: ScanType },
+  ) {
+    return `${studentId}|${r.eventDate}|${r.session}|${r.scan}`;
+  }
+
+  // Shows what an import would do, without changing anything.
+  function previewImport(plan: ImportPlan): ImportPreview {
+    const { data, rows } = buildReplacement(plan);
+    return {
+      current: currentCounts(),
+      incoming: {
+        classes: data.classes.length,
+        students: data.students.length,
+        records: data.records.length,
+      },
+      rows,
+    };
+  }
+
+  // Replaces all the data with the content of the file. In cloud mode the account is changed first
+  // and the screen shows what was really saved (see cloud.replaceAllData, which puts the old data
+  // back if saving fails); a failure throws and leaves the screen as it was. Nothing is sent in the
+  // background here, so the person sees the result before closing the dialog.
+  async function applyImport(plan: ImportPlan): Promise<ImportSummary> {
+    const { data, tokensReplaced, recordsSkipped } = buildReplacement(plan);
+    const removed = currentCounts();
+    let next: SavedData = data;
+    if (mode.value === 'cloud') {
+      const token = loadToken;
+      await flush(); // changes still waiting to be sent must not land after the replacement
+      next = await cloud.replaceAllData(data);
+      if (token !== loadToken || mode.value !== 'cloud') {
+        throw new Error('You signed out while importing. Check your data and import again.');
+      }
+      version++;
+    }
+    classes.value = next.classes;
+    students.value = next.students;
+    records.value = next.records;
+    pendingToken.value = null;
+    return {
+      removed,
+      added: {
+        classes: next.classes.length,
+        students: next.students.length,
+        records: next.records.length,
+      },
+      tokensReplaced,
+      recordsSkipped,
+    };
   }
 
   // ---- Attendance ----

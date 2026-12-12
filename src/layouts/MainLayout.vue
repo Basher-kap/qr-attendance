@@ -64,7 +64,7 @@
           <q-item-section avatar><q-icon name="upload_file" /></q-item-section>
           <q-item-section>
             <q-item-label>Import</q-item-label>
-            <q-item-label caption>Classes and students from .xlsx</q-item-label>
+            <q-item-label caption>Replace all data from .xlsx</q-item-label>
           </q-item-section>
         </q-item>
         <q-item clickable v-ripple @click="openSheet('export')">
