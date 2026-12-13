@@ -1,5 +1,6 @@
 import { toDataURL } from 'qrcode';
 import { saveFile } from './save-file';
+import { buildZip, type ZipEntry } from './zip';
 
 // "Ana Reyes" -> "Ana-Reyes"
 export function fileSafe(text: string) {
@@ -20,8 +21,8 @@ function loadImage(src: string) {
   });
 }
 
-// Downloads a print-ready PNG: the QR code with the student's name and class below it.
-export async function downloadStudentQr(fullName: string, className: string, token: string) {
+// Makes the print-ready PNG: the QR code with the student's name and class below it.
+async function makeQrImage(fullName: string, className: string, token: string) {
   const size = 600;
   const labelHeight = 110;
   const qr = await loadImage(await toDataURL(token, { width: size, margin: 2 }));
@@ -46,6 +47,51 @@ export async function downloadStudentQr(fullName: string, className: string, tok
 
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
   if (!blob) throw new Error('Could not create the image');
+  return blob;
+}
 
-  await saveFile(blob, `${fileSafe(fullName)}-QR.png`);
+// Downloads one student's QR code as a PNG.
+export async function downloadStudentQr(fullName: string, className: string, token: string) {
+  await saveFile(await makeQrImage(fullName, className, token), `${fileSafe(fullName)}-QR.png`);
+}
+
+// A name as it is written, only without the characters that Windows, macOS and phones do not allow
+// in a file name: "Disomimba, Hussien" stays "Disomimba, Hussien".
+export function exactFileName(text: string) {
+  return (
+    text
+      // eslint-disable-next-line no-control-regex
+      .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-')
+      .trim()
+      .replace(/[. ]+$/, '') || 'student'
+  );
+}
+
+// Downloads every student's QR code of one class as a single ZIP. The ZIP is named after the class
+// ("1st Year.zip") and holds a folder with the same name, with one PNG per student named exactly
+// like the student ("Disomimba, Hussien.png"). The images are the same as the single downloads.
+export async function downloadClassQrZip(
+  className: string,
+  students: { fullName: string; qrToken: string }[],
+  onProgress: (done: number) => void,
+) {
+  const folder = exactFileName(className);
+  const entries: ZipEntry[] = [];
+  const used = new Set<string>();
+
+  for (const [i, student] of students.entries()) {
+    const base = exactFileName(student.fullName);
+    let name = base;
+    for (let n = 2; used.has(name.toLowerCase()); n++) name = `${base} (${n})`; // same name twice
+    used.add(name.toLowerCase());
+
+    const image = await makeQrImage(student.fullName, className, student.qrToken);
+    entries.push({
+      name: `${folder}/${name}.png`,
+      data: new Uint8Array(await image.arrayBuffer()),
+    });
+    onProgress(i + 1);
+    await new Promise((resolve) => setTimeout(resolve)); // let the page redraw the progress
+  }
+  await saveFile(buildZip(entries), `${folder}.zip`);
 }

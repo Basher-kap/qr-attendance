@@ -33,6 +33,15 @@
                 <q-item-section avatar><q-icon name="edit" /></q-item-section>
                 <q-item-section>Rename class</q-item-section>
               </q-item>
+              <q-item
+                clickable
+                v-close-popup
+                :disable="!store.studentsOfClass(cls.id).length"
+                @click="downloadAllQr"
+              >
+                <q-item-section avatar><q-icon name="qr_code_2" /></q-item-section>
+                <q-item-section>Download all QR codes</q-item-section>
+              </q-item>
               <q-item clickable v-close-popup @click="deleteClassOpen = true">
                 <q-item-section avatar><q-icon name="delete" color="negative" /></q-item-section>
                 <q-item-section class="text-negative">Delete class</q-item-section>
@@ -155,6 +164,25 @@
         </q-card-actions>
       </q-card>
     </q-dialog>
+
+    <q-dialog v-model="zipOpen" persistent>
+      <q-card style="min-width: 300px; max-width: 420px; width: 100%">
+        <q-card-section class="text-h6">Download all QR codes</q-card-section>
+        <q-card-section v-if="!zipError">
+          Creating QR codes: {{ zipDone }} of {{ zipTotal }}
+          <q-linear-progress
+            class="q-mt-sm"
+            rounded
+            size="10px"
+            :value="zipTotal ? zipDone / zipTotal : 0"
+          />
+        </q-card-section>
+        <q-card-section v-else class="text-negative">{{ zipError }}</q-card-section>
+        <q-card-actions v-if="zipError" align="right">
+          <q-btn flat no-caps label="Close" v-close-popup />
+        </q-card-actions>
+      </q-card>
+    </q-dialog>
   </q-page>
 </template>
 
@@ -162,7 +190,7 @@
 import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { toDataURL } from 'qrcode';
-import { downloadStudentQr } from '../utils/qr-download';
+import { downloadClassQrZip, downloadStudentQr } from '../utils/qr-download';
 import { useAttendanceStore, type Student } from '../stores/attendance-store';
 
 const route = useRoute();
@@ -189,6 +217,29 @@ const list = computed(() => {
     .filter((s) => s.fullName.toLowerCase().includes(term))
     .sort((a, b) => a.fullName.localeCompare(b.fullName, undefined, { sensitivity: 'base' }));
 });
+
+// Download every QR code of the class as one ZIP.
+const zipOpen = ref(false);
+const zipDone = ref(0);
+const zipTotal = ref(0);
+const zipError = ref('');
+async function downloadAllQr() {
+  if (!cls.value) return;
+  const students = store
+    .studentsOfClass(cls.value.id)
+    .sort((a, b) => a.fullName.localeCompare(b.fullName, undefined, { sensitivity: 'base' }));
+  if (!students.length) return;
+  zipError.value = '';
+  zipDone.value = 0;
+  zipTotal.value = students.length;
+  zipOpen.value = true;
+  try {
+    await downloadClassQrZip(cls.value.className, students, (done) => (zipDone.value = done));
+    zipOpen.value = false;
+  } catch (e) {
+    zipError.value = e instanceof Error ? e.message : 'The QR codes could not be created.';
+  }
+}
 
 const addOpen = ref(false);
 const newName = ref('');
